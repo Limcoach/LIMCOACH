@@ -70,9 +70,10 @@ app.post('/api/events',asyncRoute(async(req,res)=>{
  const out=await tx(async c=>{const e=(await c.query('INSERT INTO events(name,owner_id) VALUES($1,$2) RETURNING *',[name,a.userId||null])).rows[0];for(const n of ['체공 도약','수직축 회전','수평축 회전','종합격파'])await c.query('INSERT INTO disciplines(event_id,name) VALUES($1,$2)',[e.id,n]);await log(c,e.id,a.actor,'event.create',{name});return e});res.json(out);
 }));
 app.get('/api/events',asyncRoute(async(req,res)=>{const a=await auth(req,['admin']);res.json((await db.query(a.super?'SELECT * FROM events ORDER BY id DESC':'SELECT * FROM events WHERE owner_id=$1 ORDER BY id DESC',a.super?[]:[a.userId])).rows)}));
+app.patch('/api/events/:id',asyncRoute(async(req,res)=>{const a=await auth(req,['admin']);const id=+req.params.id,name=String(req.body.name||'').trim();if(!name||name.length>200)throw fail(400,'대회명은 1~200자로 입력하세요');await tx(async c=>{const e=(await c.query('SELECT * FROM events WHERE id=$1 FOR UPDATE',[id])).rows[0];if(!e||(!a.super&&e.owner_id!==a.userId))throw fail(403,'대회 변경 권한이 없습니다');await c.query('UPDATE events SET name=$2 WHERE id=$1',[id,name]);await log(c,id,a.actor,'event.rename',{name})});emit(id);res.json({ok:true})}));
 app.post('/api/events/:id/reset',asyncRoute(async(req,res)=>{
  const a=await auth(req,['admin']);const id=+req.params.id,mode=req.body.mode;
- if(!['scores','all'].includes(mode)||req.body.confirmation!=='초기화')throw fail(400,'초기화 확인이 필요합니다');
+ if(!['scores','all','delete'].includes(mode)||req.body.confirmation!==(mode==='delete'?'삭제':'초기화'))throw fail(400,'초기화 확인이 필요합니다');
  await tx(async c=>{
   // Serialize against all scoring and setup writes during this destructive operation.
   await c.query('LOCK TABLE events, courts, disciplines, athletes, bouts, credentials, submissions, audit_log IN SHARE ROW EXCLUSIVE MODE');
@@ -87,12 +88,12 @@ app.post('/api/events/:id/reset',asyncRoute(async(req,res)=>{
    await c.query('DELETE FROM credentials WHERE event_id=$1',[id]);
    await c.query('DELETE FROM courts WHERE event_id=$1',[id]);
    await c.query('DELETE FROM disciplines WHERE event_id=$1',[id]);
-   for(const n of ['체공 도약','수직축 회전','수평축 회전','종합격파'])await c.query('INSERT INTO disciplines(event_id,name) VALUES($1,$2)',[id,n]);
+   if(mode!=='delete')for(const n of ['체공 도약','수직축 회전','수평축 회전','종합격파'])await c.query('INSERT INTO disciplines(event_id,name) VALUES($1,$2)',[id,n]);
    await c.query('DELETE FROM audit_log WHERE event_id=$1',[id]);
   }
-  await log(c,id,a.actor,'event.reset',{mode});
+  if(mode==='delete')await c.query('DELETE FROM events WHERE id=$1',[id]);else await log(c,id,a.actor,'event.reset',{mode});
  });
- io.to(`event:${id}`).emit('event-reset',{event:id,mode});emit(id);res.json({ok:true});
+ io.to(`event:${id}`).emit('event-reset',{event:id,mode});if(mode!=='delete')emit(id);res.json({ok:true});
 }));
 app.post('/api/events/:id/courts',asyncRoute(async(req,res)=>{const a=await auth(req,['admin']);const id=+req.params.id,name=String(req.body.name||'').trim();if(!name)throw fail(400,'코트명을 입력하세요');const r=await tx(async c=>{const row=(await c.query('INSERT INTO courts(event_id,name) VALUES($1,$2) RETURNING *',[id,name])).rows[0];await log(c,id,a.actor,'court.create',row);return row});emit(id);res.json(r)}));
 app.get('/api/events/:id/setup',asyncRoute(async(req,res)=>{const a=await auth(req,['admin','operator','judge']);const id=+req.params.id;if(a.role!=='admin'&&a.event_id!==id)throw fail(403,'다른 대회입니다');const [e,c,d]=await Promise.all([db.query('SELECT * FROM events WHERE id=$1',[id]),db.query('SELECT * FROM courts WHERE event_id=$1 ORDER BY id',[id]),db.query('SELECT * FROM disciplines WHERE event_id=$1 ORDER BY id',[id])]);res.json({event:e.rows[0],courts:a.role==='admin'?c.rows:c.rows.filter(x=>x.id===a.court_id),disciplines:d.rows,role:a.role,courtId:a.court_id||null,judgeNo:a.judge_no||null})}));
